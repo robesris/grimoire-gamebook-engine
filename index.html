@@ -959,41 +959,52 @@ const LuaEngine = (function() {
   }
 
   // Push a JS object as a Lua table
+  // Value conversion mirrors cli-emulator/script-runtime.js exactly, so a
+  // script sees the same tables in the browser as in the CLI: JS arrays
+  // become 1-based Lua sequences (so `#inventory` and `ipairs(flags)` work),
+  // nested objects and arrays of objects are carried through, and values
+  // are read back by their Lua type rather than by coercion.
+  function pushValue(L, val) {
+    if (val === null || val === undefined) lua.lua_pushnil(L);
+    else if (typeof val === 'number') lua.lua_pushnumber(L, val);
+    else if (typeof val === 'string') lua.lua_pushstring(L, to_luastring(val));
+    else if (typeof val === 'boolean') lua.lua_pushboolean(L, val);
+    else if (Array.isArray(val)) {
+      lua.lua_createtable(L, val.length, 0);
+      for (let i = 0; i < val.length; i++) {
+        pushValue(L, val[i]);
+        lua.lua_rawseti(L, -2, i + 1);
+      }
+    } else if (typeof val === 'object') {
+      pushTable(L, val);
+    } else {
+      lua.lua_pushnil(L);
+    }
+  }
+
   function pushTable(L, obj) {
     lua.lua_createtable(L, 0, Object.keys(obj).length);
     for (const [key, val] of Object.entries(obj)) {
       lua.lua_pushstring(L, to_luastring(String(key)));
-      if (typeof val === 'number') lua.lua_pushnumber(L, val);
-      else if (typeof val === 'string') lua.lua_pushstring(L, to_luastring(val));
-      else if (typeof val === 'boolean') lua.lua_pushboolean(L, val);
-      else if (val === null || val === undefined) lua.lua_pushnil(L);
-      else if (typeof val === 'object' && !Array.isArray(val)) pushTable(L, val);
-      else if (Array.isArray(val)) {
-        lua.lua_createtable(L, val.length, 0);
-        for (let i = 0; i < val.length; i++) {
-          if (typeof val[i] === 'number') lua.lua_pushnumber(L, val[i]);
-          else if (typeof val[i] === 'string') lua.lua_pushstring(L, to_luastring(val[i]));
-          else lua.lua_pushnil(L);
-          lua.lua_rawseti(L, -2, i + 1);
-        }
-      }
-      else lua.lua_pushnil(L);
+      pushValue(L, val);
       lua.lua_settable(L, -3);
     }
   }
 
-  // Read a Lua table back to JS object
   function readTable(L, idx) {
     const obj = {};
     lua.lua_pushnil(L);
     while (lua.lua_next(L, idx < 0 ? idx - 1 : idx) !== 0) {
-      const key = lua.lua_isstring(L, -2) ? to_jsstring(lua.lua_tostring(L, -2)) :
-                  lua.lua_isnumber(L, -2) ? lua.lua_tonumber(L, -2) : null;
+      let key;
+      if (lua.lua_type(L, -2) === lua.LUA_TSTRING) key = to_jsstring(lua.lua_tostring(L, -2));
+      else if (lua.lua_type(L, -2) === lua.LUA_TNUMBER) key = lua.lua_tonumber(L, -2);
+      else key = null;
       let val;
-      if (lua.lua_isnumber(L, -1)) val = lua.lua_tonumber(L, -1);
-      else if (lua.lua_isstring(L, -1)) val = to_jsstring(lua.lua_tostring(L, -1));
-      else if (lua.lua_isboolean(L, -1)) val = lua.lua_toboolean(L, -1);
-      else if (lua.lua_istable(L, -1)) val = readTable(L, lua.lua_gettop(L));
+      const valType = lua.lua_type(L, -1);
+      if (valType === lua.LUA_TNUMBER) val = lua.lua_tonumber(L, -1);
+      else if (valType === lua.LUA_TSTRING) val = to_jsstring(lua.lua_tostring(L, -1));
+      else if (valType === lua.LUA_TBOOLEAN) val = lua.lua_toboolean(L, -1);
+      else if (valType === lua.LUA_TTABLE) val = readTable(L, lua.lua_gettop(L));
       else val = null;
       if (key !== null) obj[key] = val;
       lua.lua_pop(L, 1);
@@ -1001,8 +1012,6 @@ const LuaEngine = (function() {
     return obj;
   }
 
-  // Run a combat round script
-  // Returns: { logs: string[], player: {health, attack}, enemy: {health, attack, name}, combat: {last_result, last_damage, ...} }
   function runCombatRound(script, playerData, enemyData, combatData, extraContext, opts) {
     const L = createSandbox();
     const logs = [];
@@ -1019,14 +1028,26 @@ const LuaEngine = (function() {
     // happens inside the Lua roll() callback where each call's return is
     // visible.
     const captureRolls = (opts && Array.isArray(opts.captureRolls)) ? opts.captureRolls : null;
+    // Replay rolls (Rule 36 v2.55.0 resume path) are put in FRONT of
+    // whatever is already queued and taken out again afterwards. Dice the
+    // script drew from the caller's own queue (the debug panel's "Queue"
+    // box, or a test harness) stay drawn: restoring the whole queue here
+    // would hand the same forced dice to every later script.
     const priorForcedQueue = window._forcedRollQueue ? window._forcedRollQueue.slice() : [];
+    let replayCount = 0;
     if (opts && Array.isArray(opts.forcedRolls) && opts.forcedRolls.length > 0) {
       const flat = [];
       for (const callRolls of opts.forcedRolls) {
         if (Array.isArray(callRolls)) for (const r of callRolls) flat.push(r);
       }
+      replayCount = flat.length;
       window._forcedRollQueue = flat.concat(priorForcedQueue);
     }
+    const dropUnusedReplayRolls = () => {
+      const drawn = (replayCount + priorForcedQueue.length) - (window._forcedRollQueue || []).length;
+      const drawnFromPrior = Math.max(0, drawn - replayCount);
+      window._forcedRollQueue = priorForcedQueue.slice(drawnFromPrior);
+    };
 
     // Register roll() function.
     //
@@ -1124,10 +1145,7 @@ const LuaEngine = (function() {
     // Push any extra context (e.g., combat_results_table)
     if (extraContext) {
       for (const [key, val] of Object.entries(extraContext)) {
-        if (typeof val === 'object') pushTable(L, val);
-        else if (typeof val === 'number') lua.lua_pushnumber(L, val);
-        else if (typeof val === 'string') lua.lua_pushstring(L, to_luastring(val));
-        else lua.lua_pushnil(L);
+        pushValue(L, val);
         lua.lua_setglobal(L, to_luastring(key));
       }
     }
@@ -1137,7 +1155,7 @@ const LuaEngine = (function() {
     if (status !== 0) {
       const err = to_jsstring(lua.lua_tostring(L, -1));
       lua.lua_close(L);
-      window._forcedRollQueue = priorForcedQueue;
+      dropUnusedReplayRolls();
       return { error: err, logs };
     }
 
@@ -1155,9 +1173,9 @@ const LuaEngine = (function() {
     lua.lua_pop(L, 1);
 
     lua.lua_close(L);
-    // Restore the forcedRollQueue to whatever the caller had before we
-    // pushed replay rolls onto it (Rule 36 v2.55.0 resume-replay path).
-    window._forcedRollQueue = priorForcedQueue;
+    // Take any unused replay rolls back out; keep the caller's queue minus
+    // whatever the script drew from it.
+    dropUnusedReplayRolls();
     return { player: newPlayer, enemy: newEnemy, combat: newCombat, logs, error: null };
   }
 
@@ -2051,6 +2069,11 @@ function applyChargenEffect(event) {
         }
         return;
       }
+      // Initial first, then the capped current value (same order as
+      // handleModifyStat and the CLI emulator).
+      if (event.modify_initial && stat !== 'provisions' && stat !== 'gold' && stat !== 'meals') {
+        state.initialStats[stat] = (state.initialStats[stat] || 0) + amount;
+      }
       if (stat === 'provisions') {
         state.provisions = Math.max(0, state.provisions + amount);
       } else if (stat === 'gold') {
@@ -2068,9 +2091,6 @@ function applyChargenEffect(event) {
           newVal = Math.max(newVal, statDef.min);
         }
         state.stats[stat] = newVal;
-      }
-      if (event.modify_initial && stat !== 'provisions' && stat !== 'gold' && stat !== 'meals') {
-        state.initialStats[stat] = (state.initialStats[stat] || 0) + amount;
       }
       if (event.set_initial_to !== undefined && stat !== 'provisions' && stat !== 'gold' && stat !== 'meals') {
         state.initialStats[stat] = event.set_initial_to;
@@ -2320,7 +2340,7 @@ function updateStatBar() {
     </div>`;
   }
 
-  if (state.potion && state.potionDoses > 0) {
+  if (state.potion && state.potionDoses > 0 && !potionUsesItemEffect()) {
     html += `<div class="stat-bar-actions">
       <span class="potion-info" onclick="usePotion()" title="Click to drink">${state.potion} (${state.potionDoses})</span>
     </div>`;
@@ -2333,7 +2353,11 @@ function updateInventory() {
   const list = document.getElementById('inventory-list');
   list.innerHTML = '';
   // Hide potion from inventory list — it's shown in the stat bar
-  const potionId = state.potion ? state.potion.toLowerCase().replace(/ /g, '_') : null;
+  // The starting potion is drunk from the stat bar (legacy control) and so
+  // is hidden here — unless the book gives the potion item its own
+  // on_user_use effect (Rule 36), in which case it is an ordinary usable
+  // item with a Use button, exactly as in the CLI emulator.
+  const potionId = (state.potion && !potionUsesItemEffect()) ? state.potion.toLowerCase().replace(/ /g, '_') : null;
   const displayItems = state.inventory.filter(i => i !== potionId);
   if (displayItems.length === 0) {
     list.innerHTML = '<li class="empty">Empty</li>';
@@ -2435,8 +2459,21 @@ function toggleInventory() {
 }
 
 // ==================== POTION USE ====================
+// True when the chosen starting potion's catalog entry carries its own
+// on_user_use triggered effect. Such a potion is used through the
+// inventory panel's Use button (Rule 36) and the legacy stat-bar control
+// is not shown, so the book's own encoding of the potion is the only one
+// in play.
+function potionUsesItemEffect() {
+  if (!state.potion) return false;
+  const id = String(state.potion).toLowerCase().replace(/ /g, '_');
+  const def = (gameData?.items_catalog || {})[id];
+  return !!(def && Array.isArray(def.triggered_effects) && def.triggered_effects.some(te => te && te.trigger === 'on_user_use'));
+}
+
 function usePotion() {
   if (!state.potion || state.potionDoses <= 0) return;
+  if (potionUsesItemEffect()) return;
   const potionDefs = gameData.rules.potion?.choose_one_of || [];
   const def = potionDefs.find(p => p.name === state.potion);
   if (!def) return;
@@ -2524,6 +2561,11 @@ function navigateTo(sectionId) {
   state.previousSection = callerId;
   state.currentSection = sid;
   state.visitedSections.add(sid);
+  // A Test-your-Luck style result belongs to the section it was rolled in.
+  // Clearing it on every navigation (as the CLI emulator does) keeps a
+  // result from an earlier section from opening "If you are Lucky…" choices
+  // in a later one where the player never rolled.
+  window._lastTestResult = null;
 
   // Rule 36 section-bookkeeping snapshot (schema v1.21+): record the
   // primary-health stat value and a freshly-cleared hadCombat flag for
@@ -2691,6 +2733,13 @@ function processNextEvent() {
     case 'return_to_caller':
       handleReturnToCaller(event);
       break;
+    case 'route_by_flag':
+      handleRouteByFlag(event);
+      break;
+    case 'queue_combat_modifier':
+      handleQueueCombatModifier(event);
+      processNextEvent();
+      break;
     case 'custom':
       handleCustom(event);
       processNextEvent();
@@ -2728,10 +2777,21 @@ function handleModifyStat(event) {
     return;
   }
 
+  // `modify_initial` raises the Initial value BEFORE the current value is
+  // changed, so a stat capped at its Initial (initial_is_max) can rise
+  // with it — "add 2 to your Initial and current SKILL". Same order as
+  // cli-emulator/play.js. The three resource slots (provisions, gold,
+  // meals) have no Initial ceiling and are excluded there too.
+  if (event.modify_initial && stat !== 'provisions' && stat !== 'gold' && stat !== 'meals') {
+    state.initialStats[stat] = (state.initialStats[stat] || 0) + amount;
+  }
+
   if (stat === 'provisions') {
     state.provisions = Math.max(0, state.provisions + amount);
   } else if (stat === 'gold') {
     state.gold = Math.max(0, state.gold + amount);
+  } else if (stat === 'meals') {
+    state.meals = Math.max(0, (state.meals || 0) + amount);
   } else {
     const old = state.stats[stat] || 0;
     let newVal = old + amount;
@@ -2744,15 +2804,6 @@ function handleModifyStat(event) {
       newVal = Math.max(newVal, statDef.min);
     }
     state.stats[stat] = newVal;
-  }
-
-  // Check for modify_initial. Exclude the three resource slots
-  // (provisions, gold, meals) since those don't have a meaningful
-  // "initial ceiling" — they're tracked on state directly, not via
-  // state.initialStats, and the CLI emulator matches this behavior
-  // (see cli-emulator/play.js).
-  if (event.modify_initial && stat !== 'provisions' && stat !== 'gold' && stat !== 'meals') {
-    state.initialStats[stat] = (state.initialStats[stat] || 0) + amount;
   }
 
   // set_initial_to (schema v1.12+): absolute-ceiling cap. Assign
@@ -2987,7 +3038,7 @@ function handleScript(event) {
   // This matches the CLI emulator's script event context exactly so the
   // same script_code runs identically in both emulators.
   const extraContext = {
-    game_state: { ...state.stats },
+    game_state: { ...state.stats, provisions: state.provisions, gold: state.gold, meals: state.meals },
     initial_stats: { ...(state.initialStats || {}) },
     inventory: [...state.inventory],
     flags: [...state.flags],
@@ -3012,7 +3063,13 @@ function handleScript(event) {
   // stats and navigates (e.g. Warlock 125's repeated-luck loop, which
   // deducts STAMINA on every failure and then navigates on success) will
   // otherwise lose the stat changes on the navigating branch.
-  if (result.player?.health !== undefined && healthStat) {
+  //
+  // Write-back rule (identical in cli-emulator/play.js): `player.health` is
+  // applied only when the script actually changed it, then `stats_changed`
+  // is applied on top. A script may therefore change the health stat
+  // through either channel; an untouched `player.health` never overwrites
+  // a `stats_changed` entry for the same stat.
+  if (result.player?.health !== undefined && healthStat && result.player.health !== playerData.health) {
     state.stats[healthStat] = Math.max(0, result.player.health);
   }
   if (result.player?.stats_changed) {
@@ -3068,6 +3125,49 @@ function handleScript(event) {
   }
 
   processNextEvent();
+}
+
+// Rule 47 (schema v1.31+). Walk `routes` in order and navigate to the
+// first entry whose `flag` is set (or whose `not_flag` is not set). With no
+// match, go to `fallback` if there is one, otherwise fall through to the
+// rest of the section. Mirrors cli-emulator/play.js; like the CLI it
+// navigates at once, with no Continue button, because the routing section
+// is a silent junction rather than something the player reads.
+function handleRouteByFlag(event) {
+  const routes = Array.isArray(event.routes) ? event.routes : [];
+  for (const route of routes) {
+    if (!route) continue;
+    const flagMatch = route.flag && state.flags.has(route.flag);
+    const notFlagMatch = route.not_flag && !state.flags.has(route.not_flag);
+    if (flagMatch || notFlagMatch) {
+      if (route.clear_flag_on_match && route.flag) state.flags.delete(route.flag);
+      navigateTo(route.target);
+      return;
+    }
+  }
+  if (event.fallback !== undefined && event.fallback !== null) {
+    navigateTo(event.fallback);
+    return;
+  }
+  processNextEvent();
+}
+
+// Rule 42 (schema v1.26+). Buffer a one-shot combat modifier that the next
+// fight consumes when it starts (handleCombat drains the buffer). Mirrors
+// cli-emulator/play.js.
+function handleQueueCombatModifier(event) {
+  if (!event.modifier || typeof event.modifier !== 'object') return;
+  if (!Array.isArray(state.pendingCombatModifiers)) state.pendingCombatModifiers = [];
+  const mod = { target: event.modifier.target, delta: event.modifier.delta };
+  if (event.modifier.reason) mod.reason = event.modifier.reason;
+  state.pendingCombatModifiers.push(mod);
+  const content = document.getElementById('game-content');
+  if (content) {
+    const msg = document.createElement('div');
+    msg.className = 'event-msg gain';
+    msg.textContent = `Ready for your next fight: ${mod.target} ${mod.delta >= 0 ? '+' : ''}${mod.delta}${mod.reason ? ' (' + mod.reason + ')' : ''}`;
+    content.appendChild(msg);
+  }
 }
 
 function handleCustom(event) {
@@ -3421,14 +3521,29 @@ function handleCombat(event) {
       state.activeCombat = null;
     }
     if (event.enemies) {
+      // An enemy ref with no enemies_catalog entry is a book-data error;
+      // like the CLI emulator, carry on with an empty definition (no name,
+      // health 0) rather than throw while building the combat panel.
       enemies = event.enemies.map(e => {
-        const data = getEnemy(e.ref);
+        const data = getEnemy(e.ref) || {};
+        if (!getEnemy(e.ref)) console.warn(`Combat: enemy "${e.ref}" is not defined in enemies_catalog`);
         return { ...data, ref: e.ref, currentHealth: getEnemyHealth(data) };
       });
     } else if (event.enemy_ref) {
-      const data = getEnemy(event.enemy_ref);
+      const data = getEnemy(event.enemy_ref) || {};
+      if (!getEnemy(event.enemy_ref)) console.warn(`Combat: enemy "${event.enemy_ref}" is not defined in enemies_catalog`);
       enemies = [{ ...data, ref: event.enemy_ref, currentHealth: getEnemyHealth(data) }];
     }
+  }
+  // A fight with nobody in it cannot be fought: a `mode: "resume"` event
+  // reached with no paused fight and no enemy of its own (only possible
+  // by jumping straight to the resume section with the debug panel).
+  // Skip the event rather than render a combat panel with no enemy.
+  // cli-emulator/play.js does the same.
+  if (enemies.length === 0) {
+    console.warn(`Combat event skipped: no enemies${lifecycleMode === 'resume' ? ' (nothing to resume)' : ''}`);
+    processNextEvent();
+    return;
   }
 
   // Multi-enemy ordering mode. The `mode` field is overloaded with
@@ -3629,7 +3744,13 @@ function handleCombat(event) {
       html += `<div class="prompt-text">${pc.prompt}</div>`;
       html += `<button class="btn" onclick="combatPlayerChoice('accept')">${pc.acceptLabel}</button>`;
       html += `<button class="btn btn-secondary" onclick="combatPlayerChoice('decline')">${pc.declineLabel}</button>`;
-    } else if (enemy.currentHealth > 0 && playerHealth > 0) {
+    } else if (playerHealth > 0) {
+      // Not gated on the enemy's health: a defeated enemy never reaches this
+      // branch (checkCombatEnd has already moved on or ended the fight), and
+      // an enemy that STARTS at zero — one the book gives no health score,
+      // such as GrailQuest's "can only be killed on a roll of 10+" undead —
+      // must still be attackable, as it is in the CLI emulator. Gating on
+      // enemy health left such fights with no button at all.
       html += `<button class="btn" onclick="combatAttack()">Attack</button>`;
       if (c.fleeTo) {
         // Schema v1.23+ / codex v2.30 (Rule 38): hide flee button until
@@ -3683,8 +3804,12 @@ function handleCombat(event) {
   const standingModifiers = Array.isArray(gameData?.rules?.combat_system?.standing_modifiers)
     ? gameData.rules.combat_system.standing_modifiers
     : [];
+  // Rule 42: one-shot modifiers queued by `queue_combat_modifier` are spent
+  // on this fight. Same merge order as the CLI emulator.
+  const queuedModifiers = Array.isArray(state.pendingCombatModifiers) ? state.pendingCombatModifiers.slice() : [];
+  if (queuedModifiers.length > 0) state.pendingCombatModifiers = [];
   const appliedModifiers = [];
-  for (const mod of [...standingModifiers, ...eventModifiers, ...intrinsicModifiers]) {
+  for (const mod of [...standingModifiers, ...eventModifiers, ...intrinsicModifiers, ...queuedModifiers]) {
     if (mod.condition && !evaluateCondition(mod.condition)) continue;
     const target = typeof mod.target === 'string' ? mod.target : null;
     const delta = typeof mod.delta === 'number' ? mod.delta : 0;
@@ -3800,6 +3925,10 @@ function handleCombat(event) {
     vars: (resumed && state.activeCombat && typeof state.activeCombat.vars === 'object') ? state.activeCombat.vars : {},
     interruptAfterPlayerWounds: event.interrupt_after_player_wounds || null,
     interruptAfterEnemyWounds: event.interrupt_after_enemy_wounds || null,
+    // Rule 48 (schema v1.32+): pause the fight after N completed rounds,
+    // keeping it resumable. Checked in checkCombatEnd right after the two
+    // wound-count interrupts, as in the CLI emulator.
+    interruptAfterRounds: event.interrupt_after_rounds || null,
     lifecycleMode,
     // When combat ends (victory or flee), this holds the section id
     // the Continue button should navigate to. If null, Continue falls
@@ -4260,7 +4389,10 @@ function handleCombat(event) {
 
     // Check for post-round script (luck testing, etc.)
     const postScript = cs?.post_round_script || gameData.rules.combat_rules_detail?.post_round_script;
-    if (postScript && c.lastRoundResult) {
+    // Offered only while both fighters are still standing — the same rule
+    // as the CLI emulator. (A wound that has already dropped either side
+    // to zero ends the fight; there is nothing left to modify.)
+    if (postScript && c.lastRoundResult && getPlayerHealth() > 0 && enemy.currentHealth > 0) {
       // If there's a post-round script, offer it as an option
       c.waitingForLuckChoice = true;
     } else {
@@ -4397,6 +4529,11 @@ function handleCombat(event) {
     const iae = c.interruptAfterEnemyWounds;
     if (iae && typeof iae.count === 'number' && (c.woundsDealt || 0) >= iae.count && iae.target !== undefined && iae.target !== null) {
       pauseCombatTo(`interrupt_after_enemy_wounds (${c.woundsDealt}/${iae.count})`, iae.target);
+      return;
+    }
+    const iar = c.interruptAfterRounds;
+    if (iar && typeof iar.count === 'number' && c.roundNum >= iar.count && iar.target !== undefined && iar.target !== null) {
+      pauseCombatTo(`interrupt_after_rounds (${c.roundNum}/${iar.count})`, iar.target);
       return;
     }
 
@@ -5184,6 +5321,22 @@ function showChoices(choices) {
   }
 }
 
+// The choice buttons on screen were evaluated when the section finished its
+// events. Equipping, unequipping or using an item after that can change
+// which of them are open ("If you are wielding a silver weapon, turn to…"),
+// so re-evaluate them in place. The CLI emulator evaluates choice
+// conditions every time it is asked, so it never shows a stale answer.
+function refreshVisibleChoices() {
+  if (pendingEvents.length > 0) return;                 // section still resolving
+  const content = document.getElementById('game-content');
+  if (!content) return;
+  const blocks = content.querySelectorAll('.choices');
+  const last = blocks[blocks.length - 1];
+  if (!last) return;                                    // no choices on screen yet
+  last.remove();
+  showChoices(pendingChoices);
+}
+
 // ==================== CONDITION EVALUATION ====================
 function evaluateCondition(cond) {
   if (!cond) return true;
@@ -5564,6 +5717,7 @@ function handleEvent(event) {
     case 'remove_inventory_category': return handleRemoveInventoryCategory(event);
     case 'set_flag':                  return handleSetFlag(event);
     case 'clear_flag':                return handleClearFlag(event);
+    case 'queue_combat_modifier':     return handleQueueCombatModifier(event);
     case 'script':                    return handleScript(event);
     default:
       console.warn(`handleEvent: triggered_effect carries event type "${event.type}" which is not in the schema's triggered_effect_action permitted set — pausing types (combat, stat_test, roll_dice, eat_meal, choose_items, input_*, return_to_caller) are forbidden. Effect skipped.`);
@@ -5688,6 +5842,7 @@ function r36_useItemImpl(itemId) {
   // and inventory, and let any combat continue.
   updateInventory();
   updateStatBar();
+  refreshVisibleChoices();
 }
 
 function r36_dispatchLifecycleTriggers(trigger, options) {
@@ -5849,6 +6004,7 @@ function playerEquipItem(itemId) {
   equipItem(itemId);
   updateStatDisplay();
   renderEquipmentPanel();
+  refreshVisibleChoices();
 }
 
 function playerUnequipItem(itemId) {
@@ -5862,6 +6018,7 @@ function playerUnequipItem(itemId) {
   if (item && item.slot) unequipSlot(item.slot);
   updateStatDisplay();
   renderEquipmentPanel();
+  refreshVisibleChoices();
 }
 
 // ==================== DAMAGE INTERACTIONS (schema v1.5+) ====================
@@ -6145,6 +6302,11 @@ function debugJumpToSection() {
   // processes its events cleanly. Flag / stat / roll state is preserved.
   pendingEvents = [];
   pendingChoices = [];
+  // A fight left behind by the jump is over as far as the rest of the
+  // emulator is concerned; otherwise isInCombat() keeps answering yes and
+  // out-of-combat equipment changes stay locked.
+  if (window._combat) window._combat.combatOver = true;
+  window._pendingCombatChoice = null;
   // Force the game screen to be active and scroll to top. This handles
   // the case where the player opens the debug panel on the load screen,
   // the character-creation screen, the frontmatter screen, or even the
@@ -6315,6 +6477,8 @@ function serializeState() {
     stats: { ...state.stats },
     initialStats: { ...state.initialStats },
     inventory: [...state.inventory],
+    equipment: { ...(state.equipment || {}) },
+    pendingCombatModifiers: [...(state.pendingCombatModifiers || [])],
     flags: [...state.flags],
     provisions: state.provisions,
     gold: state.gold,
@@ -6344,6 +6508,8 @@ function deserializeState(obj) {
   state.stats = obj.stats || {};
   state.initialStats = obj.initialStats || {};
   state.inventory = obj.inventory || [];
+  if (obj.equipment && typeof obj.equipment === 'object') state.equipment = { ...obj.equipment };
+  state.pendingCombatModifiers = Array.isArray(obj.pendingCombatModifiers) ? [...obj.pendingCombatModifiers] : [];
   state.flags = new Set(obj.flags || []);
   state.provisions = obj.provisions ?? 0;
   state.gold = obj.gold ?? 0;

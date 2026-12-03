@@ -1776,15 +1776,19 @@ function runScriptEvent(event, state, book) {
     return 'pause';
   }
   for (const msg of result.logs || []) state.log.push(msg);
-  // Apply stat changes
+  // Write-back rule (identical in index.html): `player.health` is applied
+  // only when the script actually changed it, then `stats_changed` is
+  // applied on top. A script may therefore change the health stat through
+  // either channel. Before v3.34 an untouched `player.health` was written
+  // back unconditionally AFTER `stats_changed`, silently undoing a
+  // `stats_changed` entry for the health stat.
+  if (result.player?.health !== undefined && result.player.health !== playerData.health) {
+    setPlayerHealth(state, book, result.player.health);
+  }
   if (result.player?.stats_changed) {
     for (const [k, v] of Object.entries(result.player.stats_changed)) {
       state.stats[k] = v;
     }
-  }
-  // Apply health change
-  if (result.player?.health !== undefined) {
-    setPlayerHealth(state, book, result.player.health);
   }
   // Navigation
   if (result.player?.navigate_to) {
@@ -1903,6 +1907,16 @@ function startCombat(event, state, book) {
       const data = book.enemies_catalog[event.enemy_ref] || {};
       enemies = [{ ref: event.enemy_ref, name: data.name, currentHealth: getEnemyHealth(data, book), data }];
     }
+  }
+  // A fight with nobody in it cannot be fought: this is a `mode: "resume"`
+  // event reached with no paused fight to resume and no enemy of its own
+  // (in normal play the paused fight is always there; a debug jump or
+  // `manual_set currentSection` straight into the resume section is how it
+  // goes missing). Skip the event instead of opening a combat pause that
+  // has no enemy and throws on the first attack. index.html does the same.
+  if (enemies.length === 0) {
+    state.log.push(`Combat event skipped: no enemies${lifecycleMode === 'resume' ? ' (nothing to resume)' : ''}`);
+    return 'continue';
   }
   // Evaluate combat_modifiers (schema v1.4) once at combat start. We
   // merge the combat event's `combat_modifiers` with the intrinsic
