@@ -27,7 +27,7 @@
 
 'use strict';
 
-const CODEX_EMULATOR_VERSION = '3.33.0';
+const CODEX_EMULATOR_VERSION = '3.34.0';
 // Short SHA of the git commit this emulator binary was built on top of.
 // Updated via `scripts/stamp-emulator-commit.sh` before making a
 // commit that touches the emulator. Displayed in the HTML emulator's
@@ -36,7 +36,7 @@ const CODEX_EMULATOR_VERSION = '3.33.0';
 // of commit X" — the stamp is the parent of the commit that sets it,
 // so a downstream user can see exactly which known-good release their
 // binary was built on top of.
-const CODEX_EMULATOR_COMMIT = '9e39253';
+const CODEX_EMULATOR_COMMIT = '248ed23';
 const fs = require('fs');
 const path = require('path');
 // The Lua sandbox — runScript, rollDice, and the roll()/log()/lookup()/
@@ -1502,6 +1502,13 @@ function handleEvent(event, state, book) {
       return 'continue';
     }
     case 'add_item': {
+      // An add_item with no `item` is a book-data error (a misspelt field
+      // such as `item_id`). Skip it with a log line; adding `undefined` to
+      // the inventory helps nobody. index.html does the same.
+      if (typeof event.item !== 'string' || event.item === '') {
+        state.log.push('add_item skipped: event has no `item` id');
+        return 'continue';
+      }
       const q = (typeof event.quantity === 'number' && event.quantity >= 1) ? Math.floor(event.quantity) : 1;
       addItemToInventory(state, book, event.item, q);
       state.log.push(`Acquired: ${event.item}${q > 1 ? ' ×' + q : ''}`);

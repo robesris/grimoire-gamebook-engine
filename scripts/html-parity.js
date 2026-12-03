@@ -61,7 +61,9 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const INDEX_HTML = path.join(ROOT, 'index.html');
+// GRIMOIRE_INDEX_HTML lets the test suite point the runner at another copy of
+// the browser emulator (e.g. an older revision) without touching the repo's.
+const INDEX_HTML = process.env.GRIMOIRE_INDEX_HTML || path.join(ROOT, 'index.html');
 
 // ---------------------------------------------------------------------------
 // Seeded dice
@@ -866,10 +868,14 @@ async function run(opts) {
     };
 
     let halted = takeErrors(null, 'while starting the book');
-    if (!halted && cliPhase({ type: 'x' }) && cli.start.phase !== CHARGEN && cli.start.phase !== 'frontmatter') {
-      // A book with no interactive setup at all: the CLI is already in play.
+    if (!halted && cli.start.phase !== CHARGEN && cli.start.phase !== 'frontmatter') {
+      // A book with no frontmatter and no character-creation prompts: the
+      // CLI is already in play at section 1, so begin in the browser too
+      // and compare the opening position before any step is taken.
       drv.settle({ begin: true });
       inSetup = false;
+      halted = takeErrors(null, 'while entering the first section');
+      if (!halted && !compare(null, cli.start) && stopHere()) halted = true;
     }
 
     for (const rec of cli.records) {
@@ -892,7 +898,6 @@ async function run(opts) {
       if (r.failed) {
         if (takeErrors(rec, 'before the step could be played')) { halted = true; break; }
         report(rec, 'control', [`${r.failed}.`, `The browser emulator is showing: ${drv.detect()}.`]);
-        if (process.env.PARITY_DEBUG) console.log((page.document.querySelector('.screen.active') || page.document.body).textContent.replace(/\s+/g, ' ').slice(-1500));
         halted = true; break;
       }
       const stillSetup = rec.after.phase === CHARGEN || rec.after.phase === 'frontmatter';
@@ -919,10 +924,10 @@ async function run(opts) {
         if (drv.abilityRolls.count) result.notes.push(`Character creation: the browser made ${drv.abilityRolls.count} ability roll(s) through an ability's requires_roll; the CLI emulator has no such step, so any flag it sets exists only in the browser.`);
         if (left) result.notes.push(`Character creation: the browser left ${left} provided dice unused (the two emulators rolled a different number of dice).`);
       }
-      // Known difference, tolerated and counted: after a wounding round the
-      // browser always offers the post-round action; the CLI withholds it once
-      // either fighter is at zero. Decline it in the browser and carry on.
-      if (!(rec.after.combat && rec.after.combat.awaitingPostRound) && drv.declineExtraPostRound()) {
+      // Browser-only offer, declined and counted: fleeing can offer a luck
+      // test on the parting wound (rules.escaping.luck_on_flee_wound_allowed)
+      // which the CLI emulator does not have.
+      if (rec.action === 'flee' && !(rec.after.combat && rec.after.combat.awaitingPostRound) && drv.declineExtraPostRound()) {
         extraPostRound.push(rec.index + 1);
         if (takeErrors(rec, 'while declining a post-round offer')) { halted = true; break; }
       }
@@ -933,14 +938,10 @@ async function run(opts) {
       if (rec.action === 'manual_set' && (INTERNAL_KEYS.has(rec.args[0]) || rec.args[0] === 'activeCombat')) continue;
       if (rec.after.phase === 'none' || rec.after.inconsistent) continue;    // CLI pause cleared by hand: nothing on screen to compare with
       if (opts.verbose) say(`  ok ${String(rec.index + 1).padStart(4)}  ${rec.original}  → §${rec.after.section} (${rec.after.phase})`);
-      if (process.env.PARITY_DUMP_STEP && Number(process.env.PARITY_DUMP_STEP) === rec.index + 1) {
-        console.log(page.document.getElementById('game-content').textContent.replace(/\s+/g, ' ').slice(0, 3000));
-        console.log(page.eval('JSON.stringify({inv: state.inventory, stats: state.stats})'));
-      }
       if (!compare(rec, rec.after) && stopHere()) { halted = true; break; }
     }
     if (extraPostRound.length) {
-      result.notes.push(`Post-round offer: ${extraPostRound.length} time(s) the browser offered the post-round action (e.g. "Test your Luck?") when the CLI did not, because a fighter was already at zero; declined in the browser (steps ${extraPostRound.slice(0, 12).join(', ')}${extraPostRound.length > 12 ? ', …' : ''}).`);
+      result.notes.push(`Flee: ${extraPostRound.length} time(s) the browser offered a luck test on the wound taken while fleeing, which the CLI does not offer; declined in the browser (steps ${extraPostRound.slice(0, 12).join(', ')}${extraPostRound.length > 12 ? ', …' : ''}).`);
     }
     if (ignoredNoOps.length) {
       result.notes.push(`${ignoredNoOps.length} playbook action(s) did nothing in the CLI (not valid for what it was waiting on) and were skipped in the browser (steps ${ignoredNoOps.slice(0, 12).join(', ')}${ignoredNoOps.length > 12 ? ', …' : ''}).`);

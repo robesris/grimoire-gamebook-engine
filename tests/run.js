@@ -5768,6 +5768,271 @@ test('check-reachability: declared key sums reach typed-only sections of any num
 });
 
 // ============================================================
+// HTML / CLI parity runner (scripts/html-parity.js) and the
+// browser-emulator behaviours it pins to the CLI emulator
+// ============================================================
+// MOTIVATED_BY: Chat #41. The browser emulator (index.html) had no automated
+// coverage; running the first full playthroughs through both emulators
+// showed two fresh Warlock parses that win in the CLI but die at the key
+// door in the browser, plus a dozen smaller differences. Each test below
+// plays one tiny synthetic book through BOTH emulators and requires them to
+// agree; each was confirmed to fail against the pre-fix index.html.
+// END_TO_END_VERIFY: `node scripts/html-parity.js <a full playthrough playbook>`
+// on a real book must exit 0.
+
+let jsdomAvailable = true;
+try { require.resolve('jsdom'); } catch (_) { jsdomAvailable = false; }
+if (!jsdomAvailable) console.log('skip html-parity tests: jsdom not installed (run `npm install`)');
+
+const PARITY_ROUND = [
+  "local p = roll('2d6')",
+  "local e = roll('2d6')",
+  "local pa = p.total + player.attack",
+  "local ea = e.total + enemy.attack",
+  "if pa > ea then combat.damage_to_enemy = 2 combat.damage_to_player = 0 combat.last_result = 'player_wounds_enemy'",
+  "elseif ea > pa then combat.damage_to_enemy = 0 combat.damage_to_player = 2 combat.last_result = 'enemy_wounds_player'",
+  "else combat.damage_to_enemy = 0 combat.damage_to_player = 0 combat.last_result = 'tie' end",
+].join('\n');
+
+function parityBook(sections, extra) {
+  const base = {
+    metadata: { title: 'Parity Test', author: 'a', total_sections: Object.keys(sections).length },
+    rules: {
+      stats: [{ name: 'SKILL', initial_is_max: true }, { name: 'STAMINA', initial_is_max: true }, { name: 'LUCK', initial_is_max: true }],
+      health_stat: 'STAMINA',
+      attack_stat: 'SKILL',
+      combat_system: { type: 'scripted', round_script: PARITY_ROUND },
+    },
+    character_creation: { steps: [
+      { action: 'roll_stat', stat: 'SKILL', formula: '1d6+6' },
+      { action: 'roll_stat', stat: 'STAMINA', formula: '2d6+12' },
+      { action: 'roll_stat', stat: 'LUCK', formula: '1d6+6' },
+    ] },
+    items_catalog: {},
+    enemies_catalog: { foe: { name: 'Foe', SKILL: 6, STAMINA: 4 } },
+    sections,
+  };
+  const rules = Object.assign({}, base.rules, (extra && extra.rules) || {});
+  return Object.assign(base, extra || {}, { rules });
+}
+const PARITY_CHARGEN = ['provide_roll 4', 'provide_roll 5 5', 'provide_roll 4'];   // SKILL 10, STAMINA 22, LUCK 10
+
+function runParity(book, lines, env) {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'));
+  const bookFile = path.join(dir, 'book.json');
+  const playbook = path.join(dir, 'run.script');
+  fs.writeFileSync(bookFile, JSON.stringify(book));
+  fs.writeFileSync(playbook, [`# book ${bookFile}`, ...lines].join('\n') + '\n');
+  const r = spawnSync('node', [path.join(__dirname, '..', 'scripts', 'html-parity.js'), playbook, '--keep-going'],
+    { encoding: 'utf8', env: Object.assign({}, process.env, env || {}) });
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+}
+const psec = (events, choices, more) => Object.assign({ text: 't', events: events || [], choices: choices || [] }, more || {});
+const go = (target, condition) => ({ text: 'go', target, condition: condition || null });
+const END = { is_ending: true, ending_type: 'victory' };
+
+function parityTest(name, book, lines) {
+  if (!jsdomAvailable) return;
+  test(`html-parity: ${name}`, () => {
+    const r = runParity(book, lines);
+    assertEqual(r.code, 0, `both emulators agree: ${r.out.slice(-900)}`);
+    assertTrue(/OK — the browser emulator followed every step/.test(r.out), 'reports parity');
+  });
+}
+
+parityTest('every kind of prompt is driven and compared (prompt, test, dice, meal, number, fight, ending)', parityBook({
+  '1': psec([
+    { type: 'prompt_choice', prompt: 'Take it?', accept_set_flag: 'took' },
+    { type: 'add_item', item: 'coin', condition: { type: 'has_flag', flag: 'took' } },
+    { type: 'stat_test', stat: 'LUCK', deduct_after: true, deduct_stat: 'LUCK', deduct_amount: 1 },
+  ], [go(2, { type: 'test_succeeded' }), go(3, { type: 'test_failed' })]),
+  '2': psec([{ type: 'roll_dice', dice: '1d6', results: { '1-3': { target: 4 }, '4-6': { target: 3 } } }]),
+  '3': psec([], [], { is_ending: true, ending_type: 'death' }),
+  '4': psec([{ type: 'eat_meal', required: false }, { type: 'input_number', prompt: 'n', target: 'computed' }], [go(6)]),
+  '6': psec([{ type: 'combat', enemies: [{ ref: 'foe' }], mode: 'sequential', win_to: 7 }]),
+  '7': psec([], [], END),
+}, {
+  rules: {
+    provisions: { starting_amount: 2, heal_amount: 4, heal_stat: 'STAMINA' },
+    combat_system: { type: 'scripted', round_script: PARITY_ROUND, post_round_script: "log('post')", post_round_label: 'Push your luck?' },
+  },
+  items_catalog: { coin: { name: 'Coin', type: 'item' } },
+}), [...PARITY_CHARGEN, 'accept', 'provide_roll 1 1', 'choose_section 0', 'provide_roll 2', 'eat', 'submit_number 6',
+  'attack 6,6 1,1', 'skip_post_round', 'attack 1,1 6,6', 'post_round', 'attack 6,6 1,1']);
+
+parityTest('a section script sees the inventory as a list (#inventory) in the browser too', parityBook({
+  '1': psec([
+    { type: 'add_item', item: 'key_a' }, { type: 'add_item', item: 'key_b' },
+    { type: 'script', script_code: "local n = 0\nfor i = 1, #inventory do\n  local it = items_catalog[inventory[i]]\n  if it and it.type == 'key_item' then n = n + 1 end\nend\nlocal f = 0\nfor _, name in ipairs(flags) do f = f + 1 end\nif n >= 2 then player.navigate_to = 2 else player.navigate_to = 3 end" },
+  ]),
+  '2': psec([], [go(1)]),
+  '3': psec([], [], { is_ending: true, ending_type: 'death' }),
+}, { items_catalog: { key_a: { name: 'A', type: 'key_item', number: 9 }, key_b: { name: 'B', type: 'key_item', number: 11 } } }),
+  [...PARITY_CHARGEN]);
+
+parityTest('modify_initial raises the Initial value before the capped current value', parityBook({
+  '1': psec([{ type: 'modify_stat', stat: 'SKILL', amount: 2, modify_initial: true }], [go(2)]),
+  '2': psec([], [], END),
+}), [...PARITY_CHARGEN]);
+
+parityTest('a test result does not open "if you were Lucky" choices in a later section', parityBook({
+  '1': psec([{ type: 'stat_test', stat: 'LUCK' }], [go(2)]),
+  '2': psec([], [go(3, { type: 'test_succeeded' }), go(4)]),
+  '3': psec([], [], END), '4': psec([], [], END),
+}), [...PARITY_CHARGEN, 'provide_roll 1 1', 'choose_section 0']);
+
+parityTest('route_by_flag navigates in the browser (Rule 47)', parityBook({
+  '1': psec([{ type: 'set_flag', flag: 'came_from_a' }, { type: 'route_by_flag', routes: [{ flag: 'came_from_b', target: 2 }, { flag: 'came_from_a', target: 3, clear_flag_on_match: true }], fallback: 2 }]),
+  '2': psec([], [], { is_ending: true, ending_type: 'death' }),
+  '3': psec([], [go(1)]),
+}), [...PARITY_CHARGEN]);
+
+parityTest('queue_combat_modifier is spent on the next fight in the browser (Rule 42)', parityBook({
+  '1': psec([{ type: 'queue_combat_modifier', modifier: { target: 'player.attack', delta: 6, reason: 'draught' } },
+    { type: 'combat', enemies: [{ ref: 'brute' }], mode: 'sequential', win_to: 2 }]),
+  '2': psec([], [], END),
+}, { enemies_catalog: { brute: { name: 'Brute', SKILL: 14, STAMINA: 2 } } }),
+  [...PARITY_CHARGEN, 'attack 3,3 3,3']);
+
+parityTest('interrupt_after_rounds pauses the fight in the browser (Rule 48)', parityBook({
+  '1': psec([{ type: 'combat', enemies: [{ ref: 'wall' }], mode: 'sequential', win_to: 2, interrupt_after_rounds: { count: 1, target: '1_pause' } }]),
+  '1_pause': psec([], [go('1_resume'), go(2)]),
+  '1_resume': psec([{ type: 'combat', mode: 'resume', win_to: 2 }]),
+  '2': psec([], [], END),
+}, { enemies_catalog: { wall: { name: 'Wall', SKILL: 6, STAMINA: 20 } } }),
+  [...PARITY_CHARGEN, 'attack 6,6 1,1', 'choose_section 0', 'attack 6,6 1,1']);
+
+parityTest('equipping an item re-evaluates the choices already on screen', parityBook({
+  '1': psec([{ type: 'add_item', item: 'silver_blade' }], [go(2, { type: 'has_equipped_with_property', property: 'silver' }), go(3)]),
+  '2': psec([], [], END), '3': psec([], [], { is_ending: true, ending_type: 'death' }),
+}, { items_catalog: { silver_blade: { name: 'Silver Blade', type: 'weapon', equippable: true, slot: 'weapon', equip_timing: 'out_of_combat', auto_equip: false, properties: ['silver'] } } }),
+  [...PARITY_CHARGEN, 'equip silver_blade', 'choose_section 0']);
+
+parityTest('a starting potion with its own on_user_use effect is used through that effect', parityBook({
+  '1': psec([{ type: 'modify_stat', stat: 'STAMINA', amount: -5 }], [go(2)]),
+  '2': psec([], [], END),
+}, {
+  rules: { potion: { enabled: true, doses: 2, choose_one_of: [{ name: 'Potion of Vim', effect: 'restore_to_initial', stat: 'STAMINA' }] } },
+  character_creation: { steps: [
+    { action: 'roll_stat', stat: 'SKILL', formula: '1d6+6' }, { action: 'roll_stat', stat: 'STAMINA', formula: '2d6+12' }, { action: 'roll_stat', stat: 'LUCK', formula: '1d6+6' },
+    { action: 'choose_one', category: 'potion', options: ['Potion of Vim'] },
+  ] },
+  items_catalog: { potion_of_vim: { name: 'Potion of Vim', type: 'consumable', triggered_effects: [
+    { trigger: 'on_user_use', context: 'anywhere', effect: { type: 'restore_to_initial', stat: 'STAMINA' } },
+    { trigger: 'on_user_use', context: 'anywhere', effect: { type: 'set_flag', flag: 'vim_dose_taken' } },
+  ] } },
+}), [...PARITY_CHARGEN, 'choose Potion of Vim', 'use potion_of_vim']);
+
+parityTest('an enemy that starts with no health score can still be attacked', parityBook({
+  '1': psec([{ type: 'combat', enemies: [{ ref: 'shade' }], mode: 'sequential', win_to: 2 }]),
+  '2': psec([], [], END),
+}, { enemies_catalog: { shade: { name: 'Shade', SKILL: 6 } } }),
+  [...PARITY_CHARGEN, 'attack 6,6 1,1']);
+
+parityTest('forced dice drawn by one script are not handed to the next', parityBook({
+  '1': psec([], [go(10)]),
+  // The forced die is a 7 — a value a real d6 cannot give — so the test does
+  // not depend on what the seeded dice happen to roll. The one queued 7 is
+  // spent at §10; if §11 also sees a 7, the browser handed it the same
+  // forced die again.
+  '10': psec([{ type: 'script', script_code: "local r = roll('1d6')\nif r.total == 7 then player.navigate_to = 11 else player.navigate_to = 12 end" }]),
+  '11': psec([{ type: 'script', script_code: "local a = roll('1d6')\nif a.total == 7 then player.navigate_to = 13 else player.navigate_to = 14 end" }]),
+  '12': psec([], [], { is_ending: true, ending_type: 'death' }),
+  '13': psec([], [], { is_ending: true, ending_type: 'death' }),
+  '14': psec([], [], END),
+}), [...PARITY_CHARGEN, 'queue_script_rolls 7', 'choose_section 0']);
+
+parityTest('malformed events are skipped the same way (add_item with no item, resume with nothing paused, undefined enemy)', parityBook({
+  '1': psec([{ type: 'add_item', item_id: 'typo' }, { type: 'combat', mode: 'resume', win_to: 3 }], [go(2)]),
+  '2': psec([{ type: 'combat', enemies: [{ ref: 'nobody' }], mode: 'sequential', win_to: 3 }]),
+  '3': psec([], [], END),
+}), [...PARITY_CHARGEN, 'choose_section 0', 'attack 6,6 1,1']);
+
+parityTest('a script may change the health stat through stats_changed alone', parityBook({
+  '1': psec([{ type: 'script', script_code: "player.stats_changed = { STAMINA = (game_state.STAMINA or 0) - 5, LUCK = 3 }" }], [go(2)]),
+  '2': psec([{ type: 'script', script_code: "player.health = player.health - 4" }], [go(3)]),
+  '3': psec([], [], END),
+}), [...PARITY_CHARGEN, 'choose_section 0']);
+
+if (jsdomAvailable) {
+  test('html-parity: a playbook the CLI emulator rejects stops with exit code 2 before the browser is touched', () => {
+    const r = runParity(parityBook({
+      '1': psec([{ type: 'script', script_code: 'this is not lua' }], [go(2)]),
+      '2': psec([], [], END),
+    }), [...PARITY_CHARGEN]);
+    assertEqual(r.code, 2, `CLI failure is exit 2: ${r.out.slice(-400)}`);
+    assertTrue(/CLI FAILED/.test(r.out) && /nothing was run in the browser/.test(r.out), 'explains that the CLI failed first');
+  });
+
+  test('html-parity: a browser that disagrees is reported field by field with exit code 1', () => {
+    // Point the runner at a copy of index.html with one behaviour broken on
+    // purpose (gold from modify_stat doubled) and check that it is caught.
+    const os = require('os'); const fs = require('fs'); const path = require('path');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const needle = "state.gold = Math.max(0, state.gold + amount);\n  } else if (stat === 'meals') {";
+    assertTrue(src.includes(needle), 'fixture anchor present in index.html');
+    const broken = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'parity-broken-')), 'index.html');
+    fs.writeFileSync(broken, src.replace(needle, "state.gold = Math.max(0, state.gold + amount * 2);\n  } else if (stat === 'meals') {"));
+    const r = runParity(parityBook({
+      '1': psec([{ type: 'modify_stat', stat: 'gold', amount: 5 }], [go(2)]),
+      '2': psec([], [], END),
+    }), [...PARITY_CHARGEN], { GRIMOIRE_INDEX_HTML: broken });
+    assertEqual(r.code, 1, `disagreement is exit 1: ${r.out.slice(-400)}`);
+    assertTrue(/gold: CLI 5 \| browser 10/.test(r.out), `names the field and both values: ${r.out.slice(-400)}`);
+  });
+
+  test('html-parity: an exception inside the browser emulator is reported with its own stack', () => {
+    const os = require('os'); const fs = require('fs'); const path = require('path');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const needle = 'function handleSetFlag(event) {';
+    assertTrue(src.includes(needle), 'fixture anchor present in index.html');
+    const broken = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'parity-throw-')), 'index.html');
+    fs.writeFileSync(broken, src.replace(needle, needle + '\n  state.flags.includes(event.flag);'));
+    const r = runParity(parityBook({
+      '1': psec([{ type: 'set_flag', flag: 'x' }], [go(2)]),
+      '2': psec([], [], END),
+    }), [...PARITY_CHARGEN], { GRIMOIRE_INDEX_HTML: broken });
+    assertEqual(r.code, 1, `a browser exception is exit 1: ${r.out.slice(-400)}`);
+    assertTrue(/The browser emulator threw/.test(r.out) && /includes is not a function/.test(r.out) && /handleSetFlag/.test(r.out), `shows the page's own error and stack: ${r.out.slice(-600)}`);
+  });
+}
+
+test('script event: stats_changed for the health stat is not undone by an untouched player.health', () => {
+  const book = buildBook({
+    rules: { stats: [{ name: 'TESTSTAT_A' }, { name: 'TESTSTAT_HP' }], health_stat: 'TESTSTAT_HP' },
+    sections: { '1': { text: 's', events: [{ type: 'script', script_code: 'player.stats_changed = { TESTSTAT_HP = 7 }' }], choices: [] } },
+  });
+  const state = play.initialState(book);
+  state.stats = { TESTSTAT_A: 1, TESTSTAT_HP: 20 };
+  play.handleEvent(book.sections['1'].events[0], state, book);
+  assertEqual(state.stats.TESTSTAT_HP, 7, 'stats_changed wins when the script left player.health alone');
+  play.handleEvent({ type: 'script', script_code: 'player.health = player.health - 2' }, state, book);
+  assertEqual(state.stats.TESTSTAT_HP, 5, 'player.health still works on its own');
+});
+
+test('add_item with no item id is skipped instead of adding undefined to the inventory', () => {
+  const book = buildBook();
+  const state = play.initialState(book);
+  state.inventory = [];
+  const r = play.handleEvent({ type: 'add_item', item_id: 'typo' }, state, book);
+  assertEqual(r, 'continue', 'event is skipped');
+  assertEqual(state.inventory, [], 'nothing was added');
+});
+
+test('combat event with nobody to fight (resume with nothing paused) is skipped, not opened', () => {
+  const book = buildBook({ rules: { stats: [{ name: 'TESTSTAT_A' }], health_stat: 'TESTSTAT_A', combat_system: { round_script: '-- noop' } }, enemies_catalog: {} });
+  const state = play.initialState(book);
+  state.stats = { TESTSTAT_A: 10 };
+  const r = play.handleEvent({ type: 'combat', mode: 'resume', win_to: 2 }, state, book);
+  assertEqual(r, 'continue', 'event is skipped');
+  assertTrue(!state.combat, 'no combat was opened');
+});
+
+// ============================================================
 // Runner footer
 // ============================================================
 const total = passed + failures.length;

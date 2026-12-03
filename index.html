@@ -673,7 +673,7 @@ h3 { font-size: 1.1em; margin-bottom: 0.4em; }
 
 <script src="fengari-web.js"></script>
 <script>
-const CODEX_EMULATOR_VERSION = '3.32.0';
+const CODEX_EMULATOR_VERSION = '3.33.0';
 // Short SHA of the git commit this emulator binary was built on top of.
 // Updated via `scripts/stamp-emulator-commit.sh` immediately before
 // making a commit that touches the emulator — the script reads
@@ -686,7 +686,7 @@ const CODEX_EMULATOR_VERSION = '3.32.0';
 // emulator in a browser can see exactly which known-good release
 // their binary was built on top of. Displayed in the Codex Emulator
 // header on the load screen next to the version string.
-const CODEX_EMULATOR_COMMIT = '9e39253';
+const CODEX_EMULATOR_COMMIT = '248ed23';
 
 // Populate the load-screen version badge from the two constants above
 // so the machine-readable constants stay the single source of truth.
@@ -883,8 +883,9 @@ function getEnemyHealth(enemy) {
 }
 
 function getItemName(itemId) {
-  const cat = gameData.items_catalog[itemId];
-  return cat ? cat.name : itemId.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const cat = (gameData.items_catalog || {})[itemId];
+  if (cat && cat.name) return cat.name;
+  return String(itemId).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
 function showScreen(id) {
@@ -2907,6 +2908,12 @@ function handleRestoreToInitial(event) {
 
 function handleAddItem(event) {
   const item = event.item;
+  // An add_item with no `item` is a book-data error (a misspelt field such
+  // as `item_id`). Skip it, as the CLI emulator does, instead of throwing.
+  if (typeof item !== 'string' || item === '') {
+    console.warn('add_item skipped: event has no `item` id');
+    return;
+  }
   const q = (typeof event.quantity === 'number' && event.quantity >= 1) ? Math.floor(event.quantity) : 1;
   addItemToInventoryHTML(item, q);
   const content = document.getElementById('game-content');

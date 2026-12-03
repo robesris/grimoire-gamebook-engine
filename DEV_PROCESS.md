@@ -151,6 +151,15 @@ Emulator bugs (kind 4 above) are the one case where it's appropriate to fix the 
 
 Both emulators (CLI and HTML) implement the same GBF spec independently. When fixing a bug in one, audit the other for the same bug. They're not allowed to drift.
 
+**Drift is checked by a tool, not by memory (codex v2.60+).** `scripts/html-parity.js <playbook>` plays a playbook through the CLI emulator and through the unmodified `index.html` in a simulated browser (jsdom, a dev dependency), clicking the controls a player would click, and compares the two after every step. Run it:
+
+- after any change to either emulator, on the playbooks you have for the books that use the changed mechanism (`npm run html-parity -- <playbook>`);
+- as part of the playbook regression below, on every playbook that passes in the CLI.
+
+When the two disagree, the CLI emulator is the reference the books were verified against, so the default fix is to bring `index.html` into line with it. Where the browser's behaviour is the better one, change the CLI too and say so in the changelog; do not leave them different. Every such fix gets an `html-parity:` test in `tests/run.js` built on a small synthetic book (see the existing ones), and the test must be seen to fail against the pre-fix `index.html` — `GRIMOIRE_INDEX_HTML=<path to old copy> node tests/run.js` runs the suite against another copy.
+
+Features one emulator has and the other does not are tracked in the "Open differences between the emulators" entry of the engine backlog below.
+
 ## ⚠️ IMPORTANT: the browser verifier must stay in lockstep with the Claude Code tooling
 
 The verification gate exists in two delivery forms — `scripts/validate-book.js` (Node, used by Claude Code) and `dist/verify-book.bundle.js` (browser, used by plain Claude Chat in its Analysis tool). **These two MUST behave identically for the blocking gate (schema validity + script-execution crash check) and the structural soft checks.** A Claude Chat user who gets `ok: true` from the bundle must be getting the same verdict Claude Code would give. If the two ever disagree, the bundle is worthless — worse than worthless, because it gives false assurance.
@@ -433,7 +442,7 @@ Each first-party book has a set of `*.script` playbooks under `plans/playthrough
 - `<book>_runN.script` — full playthroughs from character creation to an ending, taking different branches.
 - `<book>_<section>_smoke.script` — focused smoke for a specific tricky section.
 
-The full regression after a fix is: run every `<book>_*` playbook for the affected book and verify all of them pass with 0 errors. If any regressed, the fix is incomplete. Don't commit a fix that breaks an existing playbook — either fix the playbook (if its expectation was wrong) or fix the book (if the encoding regressed).
+The full regression after a fix is: run every `<book>_*` playbook for the affected book and verify all of them pass with 0 errors, then run each of them through `node scripts/html-parity.js <playbook>` and verify exit 0 there too (the browser emulator follows every step and agrees with the CLI). If any regressed, the fix is incomplete. Don't commit a fix that breaks an existing playbook — either fix the playbook (if its expectation was wrong) or fix the book (if the encoding regressed).
 
 The playbooks are deliberately gitignored. They're project-specific dev artifacts and contain section refs that depend on the current state of each book's iter-N. When the book changes, the playbooks change with it. Putting them in version control would create constant churn for no benefit since they're not consumed by anyone outside this project.
 
@@ -640,6 +649,17 @@ The pattern recurs across paralysing / draining / curse-on-hit enemies in FF and
 - **Schema:** add `combat.lose_to_after_wounds: { count: number, target: section_id }` (a "soft loss" outcome — the player is alive but the combat ends and play resumes at the named section). State maintains a per-combat wound counter (number of resolved attack-strength rounds where the enemy outscored the player).
 - **Codex:** new Rule under the existing combat-resolution rules. Triggers: "after the Nth wound", "if the Wight wounds you three times", "every time the Y hits you it counts as a wound". Worked example with §173 Wight. Decision-table row.
 - **CLI + HTML emulators:** wound counter in combat state, checked after each resolved round; on threshold, transition to the configured `lose_to_after_wounds.target`.
+
+### Open differences between the emulators (discovered codex v2.60.0, first parity runs)
+
+`scripts/html-parity.js` reports these as `note:` lines rather than failures, because closing them is a design decision rather than a bug fix:
+
+1. **Frontmatter `show_at_start: false`.** The browser hides such pages at start-up and offers them through the in-game Reference button; the CLI pages through all of them. Making the CLI honour the field changes how many `next_page` lines existing playbooks need.
+2. **Ability `requires_roll`.** Implemented in the browser's character creation (a Roll button after the ability is confirmed, setting a flag named after the result); absent from the CLI. A book that carries both `requires_roll` and a conditional `roll_table` step for the same ability rolls twice in the browser and can end up with two result flags. Either the CLI gains `requires_roll`, or the codex retires it in favour of the conditional `roll_table` step and the browser drops it.
+3. **Luck test on the wound taken while fleeing** (`rules.escaping.luck_on_flee_wound_allowed`). Browser only.
+4. **Legacy stat-bar potion** (`rules.potion.choose_one_of[].effect`). Browser only, and now shown only when the potion item has no `on_user_use` effect of its own. A book whose potion has neither cannot have its potion drunk in the CLI at all.
+5. **Attacking through a pending post-round offer in the CLI.** `attack` while a post-round action is on offer starts the next round without running the end-of-round checks that `skip_post_round` runs (round caps, wound-count interrupts). The parity runner declines the offer in the browser first, so a book where this matters shows up as a disagreement. The CLI should treat `attack` as "decline, then attack".
+6. **Script errors.** The CLI stops on an error pause; the browser shows the error text and carries on with the section.
 
 ### Reachability tool: cover stat_test / set_flag / input_number paths (discovered codex v2.38.0, Warlock orphan-edge recovery)
 

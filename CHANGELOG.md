@@ -6,6 +6,51 @@ For the current version identifiers, see `THE_CODEX_OF_ULTIMATE_WISDOM.md` → "
 
 ---
 
+## v2.60.0 / GBF v1.36.0 / CLI emulator v3.34.0 / HTML emulator v3.33.0
+
+**Browser-emulator parity check, and the differences it found.** Until now only the CLI emulator was exercised by playbooks and tests; the browser emulator (`index.html`) was checked by hand. `scripts/html-parity.js` closes that gap: it plays a playbook in the CLI emulator, loads the unmodified `index.html` in a simulated browser (jsdom), plays the same steps by clicking the controls a player would click, and compares the two after every step. Exit 0 means they agreed; 1 means the browser threw, had no control for a step, or reached a different state; 2 means the playbook does not pass in the CLI.
+
+The first full playthroughs put through it showed that both fresh Warlock parses, which win in the CLI, **died at the key door in the browser**: the browser handed section scripts an empty inventory list, so the scripts that count keys counted none.
+
+New:
+
+- `scripts/html-parity.js` (`npm run html-parity -- <playbook>`). Accepts a `replay.js` playbook or a JSON action list with `--book`. Options: `--keep-going`, `--json <file>`, `--quiet`, `--verbose`. Dice a playbook provides go through the browser's forced-roll queue; dice left to chance come from a seeded generator shared by both sides. `manual_set` is mirrored through the browser's debug panel.
+- `jsdom` as a dev dependency.
+- Codex Section 9.6: the parity check is part of Tier 2+ verification wherever Node.js and the engine's dev dependencies are available.
+- `DEV_PROCESS.md`: the check replaces "audit the other emulator by hand"; an "Open differences between the emulators" backlog entry lists the six differences left for a decision.
+
+HTML emulator brought into line with the CLI emulator:
+
+- **Lua value conversion.** Arrays passed to a script (`inventory`, `flags`) arrived as tables with string keys, so `#inventory` was 0 and `inventory[i]` was nil; arrays of objects inside the catalog were dropped; values read back were coerced by `lua_isnumber` / `lua_isstring`. The browser now uses the same conversion as `cli-emulator/script-runtime.js`.
+- **`route_by_flag` (Rule 47)** was not implemented in the browser at all: the event was skipped and the section fell through to its choices.
+- **`queue_combat_modifier` (Rule 42)** was not implemented in the browser, either as a section event or as an item's use effect, and nothing drained the queue at combat start.
+- **`interrupt_after_rounds` (Rule 48)** was not implemented in the browser.
+- **`modify_stat` with `modify_initial`** raised the Initial value after capping the current value at the old Initial, so "add 2 to your Initial and current SKILL" changed only the Initial. Same fix in the character-creation copy of the logic. `modify_stat` on `meals` now works outside character creation.
+- **Test results** (`test_succeeded` / `test_failed`) were never cleared on navigation, so a result from an earlier section opened "if you were Lucky" choices in a later section where the player had not rolled.
+- **Post-round offer** ("Test your Luck?") was made after any wounding round, including one that had already put a fighter at zero. Now offered only while both are standing, as in the CLI.
+- **Starting potion with its own `on_user_use` effect** was hidden from the inventory panel and could only be drunk through the legacy stat-bar control, which ignores the book's encoding. Such a potion now appears in the inventory with a Use button and the legacy control is not shown for it.
+- **Choices already on screen** were not re-evaluated after equipping, unequipping or using an item, so "if you are wielding a silver weapon" stayed closed after the weapon was equipped.
+- **Forced dice** queued through the debug panel were restored after every script, so the same dice were handed to every later script and combat round. Only unused replay dice are taken back out now.
+- **An enemy that starts at zero health** (one the book gives no health score) had no Attack button, leaving the fight with no controls.
+- **Script context** now includes `provisions`, `gold` and `meals` in `game_state`, as in the CLI.
+- **Robustness on malformed data**, matching the CLI: an undefined enemy ref no longer throws while the combat panel is built.
+- **Debug panel:** jumping out of a fight marks that fight as over (out-of-combat equipment stayed locked after a jump).
+- **Save / load** now keeps the equipment map and any queued combat modifiers.
+
+Changed in both emulators:
+
+- **Section-script write-back.** `player.health` is applied only when the script changed it, and `stats_changed` is applied after it. Previously the CLI wrote an untouched `player.health` back after `stats_changed`, undoing a `stats_changed` entry for the health stat; the browser applied them in the opposite order. A script that sets only `player.health`, or sets both consistently, behaves as before.
+- **`add_item` with no `item`** (a misspelt field such as `item_id`) is skipped with a log line. The CLI used to add `undefined` to the inventory; the browser threw.
+- **A combat event with nobody to fight** (a `mode: "resume"` event reached with nothing paused, which only a debug jump produces) is skipped. The CLI used to open a combat pause with no enemy that threw on the first attack; the browser threw at once.
+
+Verified with the runner (all exit 0): the smoke, branch, coverage-probe and full winning playthroughs of both fresh Warlock parses; two winning Lone Wolf 1 routes; and a generated every-section probe of each maintained book (Windhammer with the five sections whose scripts fail in the CLI itself left out).
+
+Not changed: the schema; the maintained books. Book-data findings from these runs are recorded in the books repo's `known_issues.md`.
+
+Tests: 140 to 159. Thirteen `html-parity:` tests each play a small synthetic book through both emulators; twelve of them fail against the previous `index.html` (the thirteenth pins the script write-back change, which was a CLI-side fix). Three test the runner's own failure reporting, and three are CLI unit tests for the changes above.
+
+---
+
 ## v2.59.0 / GBF v1.36.0 / CLI emulator v3.33.0 / HTML emulator v3.32.0
 
 **Reachability check follows what the engine follows.** Two fresh single-agent parses of the same book exposed the gap from both sides: the parse that used the codex's own text-id sub-section patterns (7.6.8, Rules 47 and 48) could never pass `scripts/check-reachability.js`, which reported its 47 sub-sections as stranded, and the other parse abandoned text ids for invented numeric ones purely to satisfy the tool. Both also reported that the tool ignored stat-test outcomes and mislabelled a failure ending as a victory.

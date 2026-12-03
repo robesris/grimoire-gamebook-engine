@@ -83,6 +83,11 @@ Before playing, verify the parsed JSON:
   only when the book is schema-valid and no script crashed. The bundle uses
   the *same* schema and the *same* Lua sandbox as the Claude Code validator,
   so the two agree.
+- **Checking the browser emulator against a playbook (Node.js):**
+  `npm install` once, then `node scripts/html-parity.js path/to/playbook.script`.
+  Plays the playbook in the command-line emulator and in `index.html` (in a
+  simulated browser) and reports the first step at which they differ, or any
+  error the browser emulator throws.
 
 ### Tips
 
