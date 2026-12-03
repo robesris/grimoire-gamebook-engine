@@ -643,6 +643,8 @@ The pattern recurs across paralysing / draining / curse-on-hit enemies in FF and
 
 ### Reachability tool: cover stat_test / set_flag / input_number paths (discovered codex v2.38.0, Warlock orphan-edge recovery)
 
+**Status: shipped in codex v2.59.0.** `scripts/check-reachability.js` now follows `stat_test.success_to` / `failure_to`, text section ids, quoted script targets, `route_by_flag` routes and Rule 51 navigation transforms; it uses the event's own `from_inventory_category` for typed-number modelling and names the sections whose typed number it cannot model. Mirror choices are retired for new parses; removing them from the maintained books is a comprehensive-review task. The notes below are kept as the record of the original gap.
+
 **Context.** `scripts/check-reachability.js` (added in codex v2.38.0) traces a fixed set of canonical nav fields — `target`, `win_to`, `flee_to`, `lose_to`, `end_to`, `goto`, `navigate_to`, `to_section`, `return_to`, plus `script_code`'s `navigate_to = N`. The Warlock orphan recovery surfaced three patterns the tool misses, forcing book-side workarounds (mirror choices) just so the static reachability report would look honest:
 
 1. **`stat_test.success_to` / `failure_to`** are real navigation fields used by the engine, but they are NOT in the script's canonical nav-field set. Sections reachable only via a stat_test branch read as stranded.

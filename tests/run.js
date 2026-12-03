@@ -5660,6 +5660,114 @@ test('Rule 36 v2.50.0: schema v1.35 — schema-additive, pre-v1.35 books validat
 });
 
 // ============================================================
+// scripts/check-reachability.js — text ids, stat_test outcomes, script
+// targets, Rule 51 transforms, victory detection, dangling targets
+// ============================================================
+
+function runReachability(sections, extra) {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const book = Object.assign({
+    metadata: { title: 'Reach Test', author: 'a', total_sections: Object.keys(sections).length },
+    rules: { stats: [{ name: 'SKILL', initial: 10 }] },
+    character_creation: { steps: [] },
+    items_catalog: {},
+    enemies_catalog: {},
+    sections,
+  }, extra || {});
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'reach-')), 'book.json');
+  fs.writeFileSync(file, JSON.stringify(book));
+  const r = spawnSync('node', [path.join(__dirname, '..', 'scripts', 'check-reachability.js'), file], { encoding: 'utf8' });
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+}
+const sec = (events, choices, more) => Object.assign({ text: 't', events: events || [], choices: (choices || []).map(t => ({ text: 'go', target: t, condition: null })), is_ending: false }, more || {});
+
+test('check-reachability: text section ids are followed like numeric ones', () => {
+  const r = runReachability({
+    '1': sec([], ['2_decide']),
+    '2_decide': sec([], ['2_fight', 3]),
+    '2_fight': sec([{ type: 'combat', enemy_ref: 'x', win_to: '3' }]),
+    '3': sec([], [], { is_ending: true, ending_type: 'victory' }),
+  });
+  assertEqual(r.code, 0, `all four sections reachable through text ids: ${r.out}`);
+  assertTrue(/reachable from §1 \(player can visit\):\s*4/.test(r.out), 'reports 4 reachable');
+  assertTrue(/victory ending\(s\) reachable: §3/.test(r.out), 'victory reachable');
+});
+
+test('check-reachability: stat_test success_to / failure_to are navigation edges', () => {
+  const r = runReachability({
+    '1': sec([{ type: 'stat_test', stat: 'SKILL', success_to: 2, failure_to: '3' }]),
+    '2': sec([], [], { is_ending: true, ending_type: 'victory' }),
+    '3': sec([], [], { is_ending: true, ending_type: 'death' }),
+  });
+  assertEqual(r.code, 0, `both outcomes reachable without mirror choices: ${r.out}`);
+});
+
+test('check-reachability: script navigate_to follows numbers and quoted text ids', () => {
+  const r = runReachability({
+    '1': sec([{ type: 'script', script_code: "if x then player.navigate_to = 2 else player.navigate_to = '3_alt' end" }]),
+    '2': sec([], [], { is_ending: true, ending_type: 'victory' }),
+    '3_alt': sec([], [], { is_ending: true, ending_type: 'death' }),
+  });
+  assertEqual(r.code, 0, `script targets followed: ${r.out}`);
+});
+
+test('check-reachability: Rule 51 navigation_transforms add the rewritten destination', () => {
+  const sections = {
+    '1': sec([], [57]),
+    '57': sec([], [], { is_ending: true, ending_type: 'death' }),
+    '5': sec([], [], { is_ending: true, ending_type: 'victory' }),
+  };
+  const without = runReachability(sections);
+  assertEqual(without.code, 1, 'section 5 is stranded when no transform is declared');
+  const withT = runReachability(sections, { rules: { stats: [{ name: 'SKILL', initial: 10 }], navigation_transforms: [{ while_flag: 'companion', match: { target_mod: [10, 7] }, apply: { offset: -52 } }] } });
+  assertEqual(withT.code, 0, `57 - 52 = 5 becomes reachable under the transform: ${withT.out}`);
+});
+
+test('check-reachability: a death ending whose text mentions "the end" is not called a victory', () => {
+  const r = runReachability({
+    '1': sec([], [2, 3]),
+    '2': sec([], [], { text: 'This is the end of your journey.', is_ending: true, ending_type: 'death' }),
+    '3': sec([], [], { text: 'You have won.', is_ending: true, ending_type: 'victory' }),
+  });
+  assertTrue(/victory ending\(s\) reachable: §3\s*$/m.test(r.out), `only the declared victory is listed: ${r.out}`);
+});
+
+test('check-reachability: a target pointing at a missing section is reported as DANGLING, not fatal', () => {
+  const r = runReachability({
+    '1': sec([], [2, 99]),
+    '2': sec([{ type: 'combat', enemy_ref: 'x', win_to: 1, combat_modifiers: [{ target: 'player.attack', delta: 1 }] }, { type: 'input_number', target: 'computed', from_inventory_category: 'keys', count: 2 }]),
+  });
+  assertTrue(/DANGLING — 1 navigation target/.test(r.out), `dangling 99 reported: ${r.out}`);
+  assertTrue(/§99\s+\(pointed to from: §1\)/.test(r.out), 'names the source section');
+  assertTrue(!/player\.attack|§computed/.test(r.out), 'modifier targets and the computed sentinel are not mistaken for sections');
+  assertEqual(r.code, 0, 'dangling alone does not fail the check');
+});
+
+test('check-reachability: a genuinely stranded section still fails, with a hint when a typed number is unmodelled', () => {
+  const r = runReachability({
+    '1': sec([{ type: 'input_number', target: 'computed' }], [2]),
+    '2': sec([], [], { is_ending: true, ending_type: 'death' }),
+    '300': sec([], [], { is_ending: true, ending_type: 'victory' }),
+  });
+  assertEqual(r.code, 1, 'stranded section fails the check');
+  assertTrue(/STRANDED — 1 section/.test(r.out) && /§300/.test(r.out), 'names the stranded section');
+  assertTrue(/victory ending\(s\) NOT reachable: §300/.test(r.out), 'reports the unreachable victory');
+  assertTrue(/TYPED NUMBER NOT MODELLED — 1 section asks/.test(r.out) && /from_inventory_category/.test(r.out), `explains the undeclared typed number: ${r.out}`);
+});
+
+test('check-reachability: declared key sums reach typed-only sections of any number', () => {
+  const r = runReachability({
+    '1': sec([{ type: 'input_number', target: 'computed', from_inventory_category: 'keys', count: 2 }]),
+    '500': sec([], [], { is_ending: true, ending_type: 'victory' }),
+  }, { items_catalog: { a: { name: 'A', number: 200, inventory_category: 'keys' }, b: { name: 'B', number: 300, inventory_category: 'keys' } } });
+  assertEqual(r.code, 0, `200 + 300 = 500 is modelled even above section 400: ${r.out}`);
+  assertTrue(/PLAYER-TYPED-ONLY — 1 section/.test(r.out), 'classified as player-typed-only');
+});
+
+// ============================================================
 // Runner footer
 // ============================================================
 const total = passed + failures.length;

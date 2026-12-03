@@ -6,6 +6,31 @@ For the current version identifiers, see `THE_CODEX_OF_ULTIMATE_WISDOM.md` → "
 
 ---
 
+## v2.59.0 / GBF v1.36.0 / CLI emulator v3.33.0 / HTML emulator v3.32.0
+
+**Reachability check follows what the engine follows.** Two fresh single-agent parses of the same book exposed the gap from both sides: the parse that used the codex's own text-id sub-section patterns (7.6.8, Rules 47 and 48) could never pass `scripts/check-reachability.js`, which reported its 47 sub-sections as stranded, and the other parse abandoned text ids for invented numeric ones purely to satisfy the tool. Both also reported that the tool ignored stat-test outcomes and mislabelled a failure ending as a victory.
+
+Changes to `scripts/check-reachability.js`:
+
+- **Text section ids are followed.** A navigation value counts as an edge whenever a section with that id exists, numeric or not.
+- **More navigation fields:** `success_to`, `failure_to`, `default_to`, `target_section`; bare section ids in `results` maps; script `navigate_to = "<id>"` with a quoted id as well as a number.
+- **Rule 51 `navigation_transforms`:** every edge whose target matches a transform also gets an edge to the rewritten target, since the gating flag may or may not be set.
+- **DANGLING (new, warning only):** targets that point at a section not in the book are listed with their source sections. Previously a numeric target to a missing section could crash the walk. Non-section uses of the `target` key (combat modifiers, the `computed` sentinel) are not mistaken for sections.
+- **TYPED NUMBER NOT MODELLED (new):** names any reachable section whose `input_number` is `computed` without `from_inventory_category` and `count`, when the book has unreachable sections, so the reader knows why typed-only destinations read as stranded.
+- **Typed-number modelling** uses the event's own `from_inventory_category` (matching `inventory_category` on catalog items) and no longer discards sums above 400.
+- **Victory endings** are taken from `ending_type` or a declared `victory_endings` list; the wording of the text is consulted only for ending sections with no `ending_type`.
+- Report lists sort text ids next to their parent number.
+
+Effect on the books in hand (reachable / total, before to after): maintained Warlock 5/412 to 391/412; Windhammer 569/600 to 585/600; the text-id fresh parse 389/447 to 446/447 with one section left, which both fresh parses independently flagged as unreachable in the printed book. Books that were already clean are unchanged, and no book lost a reachable section.
+
+Documentation: the codex's verification section, the schema descriptions for `choices`, `success_to`, `failure_to` and `input_number.target`, and `DEV_PROCESS.md` now say that reachability mirror choices are retired. Schema shape is unchanged, so the GBF version stays at v1.36.0.
+
+Not changed: the maintained books. Removing their existing mirror choices, and adding `from_inventory_category` / `count` to the maintained Warlock key-door prompt, are comprehensive-review tasks.
+
+Tests: 132 to 140. Eight new tests drive the tool on small synthetic books.
+
+---
+
 ## v2.58.0 / GBF v1.36.0 / CLI emulator v3.33.0 / HTML emulator v3.32.0
 
 **HTML emulator UX bugfix: rapid / repeat Use clicks stacked content and trapped the player at the section.** Surfaced live by the Creature of Havoc browser session immediately after the v2.57.0 `handleEvent` fix landed (Use button now functional → first click works → multiple clicks expose the next bug). Symptom: clicking Use more than once on an item whose `on_user_use` effect renders content into game-content (canonical case: a document item whose script log-prints the document's text) accumulated layered content on top of the section. Each Use fired the script, appended the document's log output into game-content, and didn't clear prior output. The section's choice buttons got buried under duplicate document text; the player was "trapped at the section" with no clean way to advance.
