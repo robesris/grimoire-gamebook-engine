@@ -83,6 +83,10 @@ Before playing, verify the parsed JSON:
   only when the book is schema-valid and no script crashed. The bundle uses
   the *same* schema and the *same* Lua sandbox as the Claude Code validator,
   so the two agree.
+- **Checking that every section can be reached by play (Node.js):**
+  `node scripts/explore-coverage.js path/to/your-book.json --out some/dir`
+  Plays the book every way it can find and lists any section no route reaches,
+  with what leads to it. Writes a playbook for each route.
 - **Checking the browser emulator against a playbook (Node.js):**
   `npm install` once, then `node scripts/html-parity.js path/to/playbook.script`.
   Plays the playbook in the command-line emulator and in `index.html` (in a

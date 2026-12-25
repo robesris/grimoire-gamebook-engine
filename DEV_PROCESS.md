@@ -442,6 +442,8 @@ Each first-party book has a set of `*.script` playbooks under `plans/playthrough
 - `<book>_runN.script` — full playthroughs from character creation to an ending, taking different branches.
 - `<book>_<section>_smoke.script` — focused smoke for a specific tricky section.
 
+For a book that is meant to be complete, `node scripts/explore-coverage.js <book.json> --out <dir>` generates a set of playbooks that between them reach every section real play can reach (codex Section 9.6). Regenerate them when the book changes; they are cheap to make and are the broadest playbook set a book can have.
+
 The full regression after a fix is: run every `<book>_*` playbook for the affected book and verify all of them pass with 0 errors, then run each of them through `node scripts/html-parity.js <playbook>` and verify exit 0 there too (the browser emulator follows every step and agrees with the CLI). If any regressed, the fix is incomplete. Don't commit a fix that breaks an existing playbook — either fix the playbook (if its expectation was wrong) or fix the book (if the encoding regressed).
 
 The playbooks are deliberately gitignored. They're project-specific dev artifacts and contain section refs that depend on the current state of each book's iter-N. When the book changes, the playbooks change with it. Putting them in version control would create constant churn for no benefit since they're not consumed by anyone outside this project.

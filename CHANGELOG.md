@@ -6,6 +6,29 @@ For the current version identifiers, see `THE_CODEX_OF_ULTIMATE_WISDOM.md` → "
 
 ---
 
+## v2.61.0 / GBF v1.36.0 / CLI emulator v3.34.0 / HTML emulator v3.33.0
+
+**Play-coverage explorer, and the stat floor it uncovered.** The coverage probe enters sections by jumping to them and the reachability check only asks whether something points at them. `scripts/explore-coverage.js` asks the question neither answers: can a player get there? It plays a book from a fresh character every way it can find, using only player actions, and reports which sections real play reaches.
+
+New:
+
+- `scripts/explore-coverage.js` (`npm run explore-coverage -- <book.json> --out <dir>`). A search over emulator states, least-explored section first. At each prompt it tries every open choice, both outcomes of a test, every band of a dice roll, eating or not, accept or decline, selections of items, and typed numbers derivable from numbered items carried. Fights are played as plans of two parts, wounds taken first (none, light, medium, heavy) and pace (win, drag out to a round limit, flee, lose), using only the plans the book can tell apart at that fight. Dice that section scripts roll are forced one roll at a time so every route replays. Character creation varies roll-table outcomes and ability picks; further passes use a different exploration order and then average and weak characters. States that look the same for everything the book tests are merged.
+- Output: sections not reached with what leads to each and on what condition; sections where some character arrives with every choice closed; emulator errors reached by play; and, with `--out`, one checkpointed playbook per route plus `coverage.json`.
+- Validator `stat-floor` finding (`scripts/book-checks.js`, also in the browser verifier bundle): a health stat with `min` above 0, or any stat whose `min` equals its lowest character-creation roll.
+- Schema descriptions for `stat_definition.min` and `.max` (they had none), and a paragraph in the codex's rules template. The codex's own derived-attack-stat example carried `"min": 1` on its health stat; corrected to 0.
+
+What the first run found. On Lone Wolf 1 the explorer reached 349 of 350 sections; the one left, section 344, needs ENDURANCE under 10 after a 10-point loss at section 203. The book declares `ENDURANCE` with `min: 20`, the bottom of its creation roll (R10+20). The emulators enforce `min` as a floor in `modify_stat`, so in that book no event can take ENDURANCE below 20, a character already below 20 from a fight is raised to 20 by any ENDURANCE loss, and nothing but combat can kill. With the floor set to 0 on a scratch copy the explorer reaches all 350 sections in about 15 seconds. GrailQuest has the same pattern (`LIFE POINTS` min 8). Both are recorded in the books repo's `known_issues.md`; the books themselves are unchanged.
+
+Verified: the 138 playbooks generated for Lone Wolf 1 all replay in the CLI emulator with their checkpoints and all pass `html-parity.js`, so every reachable section of that book is now exercised on a real route in both emulators.
+
+Limits, stated in the tool and the codex: "not reached" is not proof of unreachable; the search is bounded and merges similar states, and on a book built around a large item puzzle (Warlock's keys) it currently stops short of the end. It visits every section, not every exit of every section.
+
+Not changed: emulators, schema shape, maintained books.
+
+Tests: 159 to 163.
+
+---
+
 ## v2.60.0 / GBF v1.36.0 / CLI emulator v3.34.0 / HTML emulator v3.33.0
 
 **Browser-emulator parity check, and the differences it found.** Until now only the CLI emulator was exercised by playbooks and tests; the browser emulator (`index.html`) was checked by hand. `scripts/html-parity.js` closes that gap: it plays a playbook in the CLI emulator, loads the unmodified `index.html` in a simulated browser (jsdom), plays the same steps by clicking the controls a player would click, and compares the two after every step. Exit 0 means they agreed; 1 means the browser threw, had no control for a step, or reached a different state; 2 means the playbook does not pass in the CLI.

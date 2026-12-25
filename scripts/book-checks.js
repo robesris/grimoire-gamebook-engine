@@ -449,6 +449,42 @@
     return findings;
   }
 
+  // Check: a stat floor that looks like the character-creation range.
+  //
+  // `rules.stats[].min` is a FLOOR ENFORCED DURING PLAY: no modify_stat event
+  // can take the stat below it. It is not the lowest value character
+  // creation can roll. A parser that copies the roll range into min / max
+  // ("ENDURANCE is R10+20, so min 20, max 29") produces a book in which
+  // "lose 10 ENDURANCE" stops at 20 — and, for a character already below
+  // 20 from combat, raises them back up to it — and in which nothing but a
+  // fight can ever kill. Found in LW1 (ENDURANCE min 20) and GrailQuest
+  // (LIFE POINTS min 8) by the play-coverage explorer, which could not
+  // reach the section that needs ENDURANCE below 10.
+  function lowestRoll(formula) {
+    const f = String(formula || '');
+    let m = /^R10(?:\+(\d+))?$/.exec(f);
+    if (m) return Number(m[1] || 0);
+    m = /^(\d+)d(\d+)(?:([+\-*])(\d+))?$/.exec(f);
+    if (!m) return null;
+    const n = Number(m[1]); const k = m[4] ? Number(m[4]) : 0;
+    return m[3] === '*' ? n * k : m[3] === '-' ? n - k : n + k;
+  }
+  function checkStatFloors(book) {
+    const findings = [];
+    const rules = book.rules || {};
+    const health = rules.health_stat;
+    for (const s of (Array.isArray(rules.stats) ? rules.stats : [])) {
+      if (!s || typeof s.min !== 'number' || s.min <= 0) continue;
+      const low = lowestRoll(s.generation);
+      if (s.name === health) {
+        findings.push(`stat "${s.name}" (the health stat) has min ${s.min}: min is a floor enforced during play, so no event can take ${s.name} below ${s.min} and the character cannot die from an event${low === s.min ? ` — ${s.min} is the lowest character-creation roll (${s.generation}), which is not what min means` : ''}. Use 0 unless the book really has such a floor.`);
+      } else if (low !== null && low === s.min) {
+        findings.push(`stat "${s.name}" has min ${s.min}, the lowest character-creation roll (${s.generation}): min is a floor enforced during play, not the creation range. Losses to ${s.name} will stop at ${s.min}. Use 0 unless the book really has such a floor.`);
+      }
+    }
+    return findings;
+  }
+
   function checkStructural(book) {
     const catalogIds = Object.keys(book.items_catalog || {});
     const granted = collectGrantedItemIds(book);
@@ -480,6 +516,7 @@
       rule46OrphanResumes: checkRule46OrphanResumes(book),
       mechanicVerbsInNote: checkMechanicVerbsInNote(book),
       statNameInNote: checkStatNameInNote(book),
+      statFloors: checkStatFloors(book),
     };
   }
 

@@ -491,8 +491,14 @@
       "properties": {
         "name": { "type": "string", "description": "Stat name as it appears in the book (e.g., 'skill', 'stamina', 'luck', 'combat_skill', 'endurance')." },
         "generation": { "type": "string", "description": "Dice formula for initial value (e.g., '1d6+6', '2d6+12', 'R10+10', 'fixed:20'). Optional as of schema v1.10+ / codex Rule 26 — stats initialised by a `distribute_points` character-creation step (or by another explicit initialiser like `set_resource`) have no dice formula and should omit this field. When absent, the `character_creation.steps[]` entries are authoritative for the starting value; the emulators' post-creation validation pass flags any declared stat still undefined after character creation completes." },
-        "min": { "type": "integer" },
-        "max": { "type": ["integer", "null"] },
+        "min": {
+            "type": "integer",
+            "description": "FLOOR ENFORCED DURING PLAY: no modify_stat event takes the stat below this value. It is NOT the lowest value character creation can roll (that is given by `generation`). Use 0 for almost every stat, and always for the health stat unless the book says the stat can never fall below some value: a health stat with min above 0 cannot be reduced past it by any event, so the character can only die in combat. In a distribute_points step, the separate per-stat `min` / `max` on that step give the allocation range."
+          },
+        "max": {
+            "type": ["integer", "null"],
+            "description": "Informational upper bound for the stat, or null. It is NOT the highest value character creation can roll. The ceiling the emulators enforce is the character's own starting value, through `initial_is_max`."
+          },
         "initial_is_max": { "type": "boolean", "description": "If true, stat cannot exceed its rolled starting value unless specifically instructed." },
         "description": { "type": "string" }
       }

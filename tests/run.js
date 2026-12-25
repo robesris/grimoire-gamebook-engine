@@ -6033,6 +6033,103 @@ test('combat event with nobody to fight (resume with nothing paused) is skipped,
 });
 
 // ============================================================
+// Play-coverage explorer (scripts/explore-coverage.js) and the
+// stat-floor validator check
+// ============================================================
+// MOTIVATED_BY: Chat #41. "Can a player actually reach every section?" was
+// answered for LW1 by a search that plays the book every way it can. It
+// reached 349 of 350 sections; the one it could not reach exposed a real
+// defect — ENDURANCE declared with min 20 (the creation roll range), which
+// the emulators enforce as a floor during play, so "lose 10 ENDURANCE"
+// could never take a character below 20.
+// END_TO_END_VERIFY: `node scripts/explore-coverage.js <book.json> --out <dir>`
+// then replay every coverage_NNN.script with cli-emulator/replay.js and
+// scripts/html-parity.js; all must exit 0.
+
+function runExplore(book, extraArgs) {
+  const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'explore-'));
+  const bookFile = path.join(dir, 'book.json');
+  fs.writeFileSync(bookFile, JSON.stringify(book));
+  const out = path.join(dir, 'out');
+  const r = spawnSync('node', [path.join(__dirname, '..', 'scripts', 'explore-coverage.js'), bookFile, '--out', out, '--seconds', '60', ...(extraArgs || [])], { encoding: 'utf8' });
+  const playbooks = fs.existsSync(out) ? fs.readdirSync(out).filter(f => f.endsWith('.script')).map(f => path.join(out, f)) : [];
+  const replayAll = () => playbooks.map(p => spawnSync('node', [path.join(__dirname, '..', 'cli-emulator', 'replay.js'), p, p + '.log', '--quiet'], { encoding: 'utf8' }).status);
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), playbooks, replayAll };
+}
+
+test('explore-coverage: reaches sections gated on abilities, items, dice bands, wounds, round limits and script dice', () => {
+  const book = parityBook({
+    '1': psec([], [go(2), go(3)]),
+    '2': psec([{ type: 'add_item', item: 'token' }], [go(4)]),
+    '3': psec([], [go(4)]),
+    '4': psec([], [go(5, { type: 'has_item', item: 'token' }), go(6, { type: 'not', condition: { type: 'has_item', item: 'token' } })]),
+    '5': psec([], [go(7, { type: 'has_ability', ability: 'Alpha' }), go(8, { type: 'not', condition: { type: 'has_ability', ability: 'Alpha' } })]),
+    '6': psec([{ type: 'roll_dice', dice: '1d6', results: { '1-2': { target: 9 }, '3-4': { target: 10 }, '5-6': { target: 11 } } }]),
+    '7': psec([{ type: 'combat', enemies: [{ ref: 'foe' }], mode: 'sequential', win_to: null }],
+      [go(12, { type: 'section_had_no_endurance_loss' }), go(13, { type: 'not', condition: { type: 'section_had_no_endurance_loss' } })]),
+    '8': psec([{ type: 'combat', enemies: [{ ref: 'foe' }], mode: 'sequential', win_to: 14, end_after_rounds: 3, end_to: 15 }]),
+    '9': psec([{ type: 'script', script_code: "local a = roll('1d6')\nif a.total >= 4 then player.navigate_to = 16 else\n  local b = roll('1d6')\n  if b.total > 4 then player.navigate_to = 16 else\n    local c = roll('1d6')\n    if c.total == 6 then player.navigate_to = 17 else player.navigate_to = 18 end\n  end\nend" }]),
+    '10': psec([{ type: 'stat_test', stat: 'LUCK', success_to: 19, failure_to: 20 }]),
+    '11': psec([], [], END),
+    '12': psec([], [], END), '13': psec([], [], END), '14': psec([], [], END), '15': psec([], [], END),
+    '16': psec([], [], END), '17': psec([], [], END), '18': psec([], [], { is_ending: true, ending_type: 'death' }),
+    '19': psec([], [], END), '20': psec([], [], { is_ending: true, ending_type: 'death' }),
+  }, {
+    rules: { abilities: { choose_count: 1, available: [{ name: 'Alpha' }, { name: 'Beta' }, { name: 'Gamma' }] } },
+    character_creation: { steps: [
+      { action: 'roll_stat', stat: 'SKILL', formula: '1d6+6' }, { action: 'roll_stat', stat: 'STAMINA', formula: '2d6+12' }, { action: 'roll_stat', stat: 'LUCK', formula: '1d6+6' },
+      { action: 'choose_abilities', count: 1 },
+    ] },
+    items_catalog: { token: { name: 'Token', type: 'item' } },
+  });
+  const r = runExplore(book);
+  assertEqual(r.code, 0, `every section reached: ${r.out.slice(-1200)}`);
+  assertTrue(/Sections reached by play: 20 of 20/.test(r.out) && /OK — every section can be reached by play/.test(r.out), 'reports full coverage');
+  assertTrue(r.playbooks.length > 0, 'writes playbooks');
+  assertTrue(r.replayAll().every(c => c === 0), 'every playbook it writes replays in the CLI emulator, checkpoint included');
+});
+
+test('explore-coverage: a section no character can reach is reported with what leads to it (stat floor above the tested value)', () => {
+  const sections = {
+    '1': psec([{ type: 'combat', enemies: [{ ref: 'foe' }], mode: 'sequential', win_to: 2 }]),
+    '2': psec([{ type: 'modify_stat', stat: 'STAMINA', amount: -10 }], [go(3, { type: 'stat_gte', stat: 'STAMINA', value: 10 }), go(4, { type: 'stat_lte', stat: 'STAMINA', value: 9 })]),
+    '3': psec([], [], END), '4': psec([], [], END),
+  };
+  const stats = (min) => [{ name: 'SKILL', initial_is_max: true }, { name: 'STAMINA', initial_is_max: true, min, generation: '2d6+12' }, { name: 'LUCK', initial_is_max: true }];
+  const broken = runExplore(parityBook(sections, { rules: { stats: stats(14) } }));
+  assertEqual(broken.code, 1, `floor of 14 makes §4 unreachable: ${broken.out.slice(-600)}`);
+  assertTrue(/NOT REACHED BY PLAY — 1 of 4/.test(broken.out) && /§4 <- §2 choice if stat_lte STAMINA 9/.test(broken.out), `names the section and the condition: ${broken.out.slice(-600)}`);
+  const fixed = runExplore(parityBook(sections, { rules: { stats: stats(0) } }));
+  assertEqual(fixed.code, 0, `with the floor at 0 every section is reached (a weak or wounded character gets to §4): ${fixed.out.slice(-600)}`);
+});
+
+test('explore-coverage: a section some character reaches with every choice closed is reported as no way forward', () => {
+  const r = runExplore(parityBook({
+    '1': psec([], [go(2), go(3)]),
+    '2': psec([{ type: 'add_item', item: 'token' }], [go(4)]),
+    '3': psec([], [go(4)]),
+    '4': psec([], [go(5, { type: 'has_item', item: 'token' })]),
+    '5': psec([], [], END),
+  }, { items_catalog: { token: { name: 'Token', type: 'item' } } }));
+  assertTrue(/NO WAY FORWARD — 1 section/.test(r.out) && /§4/.test(r.out), `reports the dead end at §4: ${r.out.slice(-500)}`);
+  assertTrue(/Sections reached by play: 5 of 5/.test(r.out), 'still counts every section as reached');
+});
+
+test('validator: a health stat with a floor above zero, or a min equal to the lowest creation roll, is a stat-floor finding', () => {
+  const checks = require('../scripts/book-checks.js');
+  const mk = (stats, health) => ({ rules: { stats, health_stat: health }, sections: { '1': { text: 't', events: [], choices: [] } }, items_catalog: {}, enemies_catalog: {} });
+  const bad = checks.collectSoftFindings(mk([{ name: 'COMBAT SKILL', generation: 'R10+10', min: 10, max: 19 }, { name: 'ENDURANCE', generation: 'R10+20', min: 20, max: 29 }], 'ENDURANCE')).statFloors;
+  assertEqual(bad.length, 2, `both stats flagged: ${JSON.stringify(bad)}`);
+  assertTrue(/"ENDURANCE" \(the health stat\) has min 20/.test(bad.join('\n')) && /cannot die from an event/.test(bad.join('\n')), 'explains the consequence for the health stat');
+  const good = checks.collectSoftFindings(mk([{ name: 'SKILL', generation: '1d6+6', min: 0, max: null }, { name: 'STAMINA', generation: '2d6+12', min: 0, max: null }, { name: 'LUCK', generation: '1d6+6', min: 1, max: null }], 'STAMINA')).statFloors;
+  assertEqual(good, [], 'min 0, and a deliberate floor that is not the creation range, are left alone');
+});
+
+// ============================================================
 // Runner footer
 // ============================================================
 const total = passed + failures.length;

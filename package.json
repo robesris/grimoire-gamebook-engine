@@ -10,7 +10,8 @@
     "test": "node tests/run.js",
     "validate-book": "node scripts/validate-book.js",
     "build-verifier": "node scripts/build-browser-verifier.js",
-    "html-parity": "node scripts/html-parity.js"
+    "html-parity": "node scripts/html-parity.js",
+    "explore-coverage": "node scripts/explore-coverage.js"
   },
   "dependencies": {
     "fengari": "0.1.5"
