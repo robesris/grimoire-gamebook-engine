@@ -4367,12 +4367,14 @@ test('Rule 49 v2.45.0: failure_penalty array applies each penalty in order on fa
   });
   let state = play.initialState(book);
   state = play.startCharacterCreation(state, book);
-  state.stats.skill = 2;     // 2d6 always >= 2, force failure
+  state.stats.skill = 2;
   state.stats.stamina = 20;
   state = play.navigateTo(state, book, 1);
   // The stat_test pauses; apply the player's roll.
   assertEqual(state.pause?.type, 'stat_test', 'stat_test paused as expected');
-  state = play.applyAction(state, book, 'roll');
+  // Dice are provided: a random 2d6 passes a test against 2 once in 36
+  // (double 1), which made this test fail now and then.
+  state = play.applyAction(state, book, 'provide_roll', ['6', '6']);
   assertEqual(state.stats.skill, 0, 'skill deducted by 2 (2 - 2)');
   assertEqual(state.stats.stamina, 17, 'stamina deducted by 3 (20 - 3)');
   assertEqual(String(state.currentSection), '2', 'navigated to failure_to');
@@ -4400,7 +4402,9 @@ test('Rule 49 v2.45.0: failure_penalty single-object shape still works (back-com
   state.stats.skill = 2;     // force failure
   state.stats.stamina = 20;
   state = play.navigateTo(state, book, 1);
-  state = play.applyAction(state, book, 'roll');
+  // Dice are provided: a random 2d6 passes a test against 2 once in 36
+  // (double 1), which made this test fail now and then.
+  state = play.applyAction(state, book, 'provide_roll', ['6', '6']);
   assertEqual(state.stats.skill, 2, 'skill unchanged (not in the single-object penalty)');
   assertEqual(state.stats.stamina, 17, 'stamina -3 from the single-object penalty');
 });
